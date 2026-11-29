@@ -33,6 +33,7 @@ Open http://localhost:5173.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/invoices` | All invoices, each with its shipment record, problems (reason + fix), status and payable amount |
+| POST | `/invoices/upload` | Upload a PDF invoice: it is saved to `data/invoices/` and checked by the AI |
 | POST | `/invoices/{id}/approve` | Mark an invoice as approved |
 | POST | `/invoices/{id}/reject` | Mark an invoice as rejected |
 | GET | `/invoices/{id}/pdf` | Original invoice PDF |

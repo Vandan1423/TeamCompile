@@ -4,3 +4,4 @@ pypdf
 openpyxl
 openai
 python-dotenv
+python-multipart

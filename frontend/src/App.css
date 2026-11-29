@@ -92,3 +92,17 @@ a {
     border-color: #c0392b;
     color: #fff;
 }
+.header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+}
+.upload {
+    padding: 8px 16px;
+    border-radius: 6px;
+    background: #166c55;
+    color: #fff;
+    cursor: pointer;
+    white-space: nowrap;
+}
