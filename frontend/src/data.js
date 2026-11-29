@@ -1,4 +1,4 @@
-const API = "http://localhost:8000";
+const API = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 const STATUS = {
     ready_to_approve: { label: "Ready to approve", color: "#d9f2e6" },
@@ -53,4 +53,3 @@ function show(value, key) {
 }
 
 export { API, INVOICE_FIELDS, money, SHIPMENT_FIELDS, show, STATUS };
-
