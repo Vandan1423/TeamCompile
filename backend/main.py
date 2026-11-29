@@ -37,7 +37,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Invoice Intelligence & Dispute Management", lifespan=lifespan)
+app = FastAPI(title="Team Compile", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
