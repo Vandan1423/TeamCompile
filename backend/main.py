@@ -17,7 +17,6 @@ DECISIONS_FILE = Path(__file__).parent / "decisions.json"
 
 CONTRACT_RULES = read_pdf_text(RULES_FILE)
 
-# Shown when the AI could not check an invoice (for example, no API key)
 AI_FAILED = {
     "status": "needs_review",
     "problems": [{
@@ -62,7 +61,6 @@ def add_invoice(path):
     invoice["file_name"] = path.name
     invoice["shipment"] = shipments.get(invoice["invoice_no"])
 
-    # Ask the AI only once per invoice, then reuse the saved answer
     if path.name not in ai_results:
         result = ask_ai(invoice, find_earlier_invoice(invoice), CONTRACT_RULES)
         if result:

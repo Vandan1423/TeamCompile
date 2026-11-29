@@ -1,5 +1,3 @@
-import { money } from "./data";
-
 export default function Stats({ invoices }) {
     const approved = invoices.filter(
         (invoice) => invoice.status === "approved",
@@ -8,11 +6,6 @@ export default function Stats({ invoices }) {
         (invoice) => invoice.status === "rejected",
     ).length;
     const waiting = invoices.length - approved - rejected;
-
-    let saved = 0;
-    for (const invoice of invoices) {
-        saved += invoice.total - invoice.payable_amount;
-    }
 
     return (
         <div className="stats">
@@ -31,10 +24,6 @@ export default function Stats({ invoices }) {
             <div className="stat">
                 <small>Rejected</small>
                 <b>{rejected}</b>
-            </div>
-            <div className="stat">
-                <small>Money saved</small>
-                <b>{money(saved)}</b>
             </div>
         </div>
     );
