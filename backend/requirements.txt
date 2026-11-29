@@ -1,7 +1,6 @@
 fastapi
 uvicorn[standard]
-sqlalchemy
 pypdf
 openpyxl
-python-multipart
+openai
 python-dotenv

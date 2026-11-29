@@ -1,112 +1,118 @@
-import os
-import re
-import uuid
-from contextlib import asynccontextmanager
+import json
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
 
-from database import Base, SessionLocal, engine, get_db
-from models import Finding, Invoice, Shipment
-from processing import INVOICE_DIR, UPLOAD_DIR, load_sample_invoices, load_shipments, process_invoice
+from ai import ask_ai
+from parser import parse_invoice, read_pdf_text, read_shipments
 
+DATA_DIR = Path(__file__).parent.parent / "data"
+INVOICE_DIR = DATA_DIR / "invoices"
+SHIPMENT_FILE = DATA_DIR / "reference" / "Vendor_PO_Shipment_Data.xlsx"
+RULES_FILE = DATA_DIR / "reference" / "Shared_Contract_Rules.pdf"
+AI_RESULTS_FILE = Path(__file__).parent / "ai_results.json"
+DECISIONS_FILE = Path(__file__).parent / "decisions.json"
 
-@asynccontextmanager
-async def lifespan(app):
-    Base.metadata.create_all(engine)
-    db = SessionLocal()
-    try:
-        load_shipments(db)
-        if os.getenv("AUTO_LOAD", "true").lower() == "true":
-            load_sample_invoices(db)
-    finally:
-        db.close()
-    yield
+# Shown when the AI could not check an invoice (for example, no API key)
+AI_FAILED = {
+    "status": "needs_review",
+    "problems": [{
+        "message": "The AI could not check this invoice.",
+        "fix": "Check GROQ_API_KEY in backend/.env and restart the backend.",
+    }],
+    "payable_amount": 0,
+}
 
-
-app = FastAPI(title="Invoice Dashboard", lifespan=lifespan)
+app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000"],
-    allow_methods=["GET", "POST"],
+    allow_origins=["http://localhost:5173"],
+    allow_methods=["*"],
     allow_headers=["*"],
 )
 
+invoices = []     # all invoices
+shipments = {}    # shipment rows, by invoice number
+ai_results = {}   # AI decisions, by file name (saved to ai_results.json)
+decisions = {}    # approve / reject clicks, by file name (saved to decisions.json)
 
-def to_dict(row):
-    return {column.name: getattr(row, column.name) for column in row.__table__.columns}
+
+def find_earlier_invoice(invoice):
+    for other in invoices:
+        if other["vendor"] == invoice["vendor"] and other["invoice_no"] == invoice["invoice_no"]:
+            return {"id": other["id"], "file_name": other["file_name"], "total": other["total"]}
+    return None
 
 
-def get_invoice_or_404(db, invoice_id):
-    invoice = db.get(Invoice, invoice_id)
-    if invoice is None:
-        raise HTTPException(status_code=404, detail="Invoice not found")
+def find_invoice(invoice_id):
+    for invoice in invoices:
+        if invoice["id"] == invoice_id:
+            return invoice
+    raise HTTPException(status_code=404, detail="Invoice not found")
+
+
+def load_data():
+    contract_rules = read_pdf_text(RULES_FILE)
+
+    for row in read_shipments(SHIPMENT_FILE):
+        shipments[row["invoice_no"]] = row
+
+    if AI_RESULTS_FILE.exists():
+        ai_results.update(json.loads(AI_RESULTS_FILE.read_text()))
+    if DECISIONS_FILE.exists():
+        decisions.update(json.loads(DECISIONS_FILE.read_text()))
+
+    for path in sorted(INVOICE_DIR.glob("*.pdf")):
+        invoice = parse_invoice(path)
+        invoice["id"] = len(invoices) + 1
+        invoice["file_name"] = path.name
+        invoice["shipment"] = shipments.get(invoice["invoice_no"])
+
+        # Ask the AI only once per invoice, then reuse the saved answer
+        if path.name not in ai_results:
+            result = ask_ai(invoice, find_earlier_invoice(invoice), contract_rules)
+            if result:
+                ai_results[path.name] = result
+                AI_RESULTS_FILE.write_text(json.dumps(ai_results, indent=2))
+
+        result = ai_results.get(path.name, AI_FAILED)
+        invoice["problems"] = result["problems"]
+        invoice["suggested_status"] = result["status"]
+        invoice["payable_amount"] = result["payable_amount"]
+        invoice["status"] = decisions.get(path.name, result["status"])
+        invoices.append(invoice)
+
+
+def save_decision(invoice_id, status):
+    invoice = find_invoice(invoice_id)
+    invoice["status"] = status
+    decisions[invoice["file_name"]] = status
+    DECISIONS_FILE.write_text(json.dumps(decisions, indent=2))
     return invoice
 
 
-def invoice_file_path(invoice):
-    for directory in (UPLOAD_DIR, INVOICE_DIR):
-        candidate = (directory / invoice.file_name).resolve()
-        if candidate.parent == directory.resolve() and candidate.is_file():
-            return candidate
-    raise HTTPException(status_code=404, detail="Invoice PDF not found")
+load_data()
 
 
 @app.get("/invoices")
-def list_invoices(db: Session = Depends(get_db)):
-    result = []
-    invoices = db.query(Invoice).order_by(Invoice.created_at.desc(), Invoice.id.desc()).all()
-    for invoice in invoices:
-        row = to_dict(invoice)
-        row["issue_count"] = db.query(Finding).filter(Finding.invoice_id == invoice.id).count()
-        result.append(row)
-    return result
-
-
-@app.post("/invoices/upload", status_code=201)
-async def upload_invoice(file: UploadFile = File(...), db: Session = Depends(get_db)):
-    content = await file.read()
-    original_name = file.filename or "invoice.pdf"
-    if not original_name.lower().endswith(".pdf") or not content.startswith(b"%PDF"):
-        raise HTTPException(status_code=400, detail="Please upload a valid PDF invoice")
-    if len(content) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File is too big (maximum 5 MB)")
-
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(original_name))
-    file_name = f"upload_{uuid.uuid4().hex[:8]}_{safe_name}"
-    path = UPLOAD_DIR / file_name
-    path.write_bytes(content)
-
-    try:
-        invoice = process_invoice(db, path, file_name)
-    except ValueError as error:
-        db.rollback()
-        path.unlink(missing_ok=True)
-        raise HTTPException(status_code=422, detail=str(error)) from error
-
-    findings = db.query(Finding).filter(Finding.invoice_id == invoice.id).all()
-    return {"invoice": to_dict(invoice), "findings": [to_dict(item) for item in findings]}
-
-
-@app.get("/invoices/{invoice_id}")
-def get_invoice(invoice_id: int, db: Session = Depends(get_db)):
-    invoice = get_invoice_or_404(db, invoice_id)
-    shipment = db.query(Shipment).filter(Shipment.invoice_no == invoice.invoice_no).first()
-    findings = db.query(Finding).filter(Finding.invoice_id == invoice.id).order_by(Finding.id).all()
-    return {
-        "invoice": to_dict(invoice),
-        "shipment": to_dict(shipment) if shipment else None,
-        "findings": [to_dict(item) for item in findings],
-    }
+def list_invoices():
+    return invoices
 
 
 @app.get("/invoices/{invoice_id}/pdf")
-def get_invoice_pdf(invoice_id: int, db: Session = Depends(get_db)):
-    invoice = get_invoice_or_404(db, invoice_id)
-    path: Path = invoice_file_path(invoice)
-    return FileResponse(path, media_type="application/pdf", filename=invoice.file_name)
+def get_invoice_pdf(invoice_id: int):
+    invoice = find_invoice(invoice_id)
+    return FileResponse(INVOICE_DIR / invoice["file_name"], media_type="application/pdf")
+
+
+@app.post("/invoices/{invoice_id}/approve")
+def approve_invoice(invoice_id: int):
+    return save_decision(invoice_id, "approved")
+
+
+@app.post("/invoices/{invoice_id}/reject")
+def reject_invoice(invoice_id: int):
+    return save_decision(invoice_id, "rejected")
