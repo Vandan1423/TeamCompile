@@ -68,13 +68,3 @@ class Finding(Base):
     rule: Mapped[str | None]
     evidence: Mapped[str | None]
 
-
-class AuditLog(Base):
-    __tablename__ = "audit_log"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    invoice_id: Mapped[int | None]
-    user: Mapped[str]
-    action: Mapped[str]
-    details: Mapped[str | None]
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now)
